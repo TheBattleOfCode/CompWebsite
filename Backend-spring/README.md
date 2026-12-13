@@ -1,198 +1,56 @@
-# Competition Website Backend with Spring Boot
+# Battle of Code: Backend
 
-This is the backend for the Competition Website, built with Spring Boot, PostgreSQL, and JWT authentication.
+Spring Boot 3.2 (Java 17), PostgreSQL, Liquibase, Spring Security with JWT, and Rhino for sandboxed
+problem generators.
 
-## Table of Contents
+## Configuration
 
-- [Environment Setup](#environment-setup)
-- [Profiles](#profiles)
-- [Running the Application](#running-the-application)
-- [Testing](#testing)
-- [Docker](#docker)
-- [API Documentation](#api-documentation)
+Spring reads environment variables. Every setting is listed in [.env.example](.env.example).
 
-## Environment Setup
+| Variable | Default | Notes |
+|----------|---------|-------|
+| `SPRING_PROFILES_ACTIVE` | `local` | `local` for development; `dev` for deployments (Docker) |
+| `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | local: `jdbc:postgresql://localhost:5432/Comp`, `root`, `changeme` | required in `dev` |
+| `JWT_SECRET` | local: a development-only key | **required** outside `local`; base64, at least 32 bytes |
+| `JWT_EXPIRATION` / `JWT_REFRESH_EXPIRATION` | 15 min / 7 days | in milliseconds |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | comma separated |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_EMAIL` | empty | creates the first admin if none exists |
+| `GENERATOR_TIMEOUT_MS`, `GENERATOR_MAX_INSTRUCTIONS`, `GENERATOR_MAX_OUTPUT_CHARS` | 2000, 50M, 100000 | sandbox limits |
 
-The application uses environment variables for configuration. Follow these steps to set up your environment:
-
-1. Copy the example environment file to create your own:
-
-```bash
-cp .env.example .env
-```
-
-2. Edit the `.env` file with your specific configuration values:
-
-```properties
-# Server Configuration
-SERVER_PORT=8080
-SERVER_CONTEXT_PATH=/api
-
-# Database Configuration
-DB_URL=jdbc:postgresql://localhost:5432/Comp
-DB_USERNAME=root
-DB_PASSWORD=your_secure_password
-
-# JWT Configuration
-JWT_SECRET=your_jwt_secret_key
-JWT_EXPIRATION=86400000
-JWT_REFRESH_EXPIRATION=604800000
-
-# Logging Configuration
-LOG_LEVEL_SPRING_SECURITY=INFO
-LOG_LEVEL_APP=INFO
-LOG_LEVEL_LIQUIBASE=INFO
-```
-
-> **Note**: For production environments, make sure to use strong, unique values for passwords and secrets.
-
-## Profiles
-
-The application supports different profiles for various environments:
-
-### Local Profile
-
-The local profile is intended for local development:
-
-- Uses default values from `.env` file with fallbacks
-- Enables detailed SQL logging
-- Enables debug-level logging
-
-To run with the local profile:
+## Run
 
 ```bash
-mvn spring-boot:run -Dspring-boot.run.profiles=local
+./mvnw spring-boot:run           # local profile; needs PostgreSQL (see ../docker-compose-local.yaml)
+docker compose up --build        # API and PostgreSQL; needs JWT_SECRET
 ```
 
-### Dev Profile
+The API is served under `/api`; Swagger UI is at `/api/swagger-ui.html`, and is off in the `dev` profile
+unless `SWAGGER_ENABLED=true`.
 
-The dev profile is intended for shared development environments:
-
-- Requires all environment variables to be set
-- Uses more conservative logging settings
-- Suitable for team development environments
-
-To run with the dev profile:
+## Tests
 
 ```bash
-mvn spring-boot:run -Dspring-boot.run.profiles=dev
+./mvnw test     # unit tests: generator sandbox, answer matching, JWT filter
+./mvnw verify   # and integration tests
 ```
 
-## Running the Application
+- `ApiFlowIntegrationTest` drives the API over HTTP against the Liquibase schema on H2.
+- `PostgresSchemaIT` starts an embedded PostgreSQL (no Docker needed), validates the entities against the
+  schema, and runs the queries whose behaviour differs between databases.
 
-### Prerequisites
+## API overview
 
-- Java 17 or higher
-- Maven 3.6 or higher
-- PostgreSQL 15 or higher
+All responses use snake_case. Single results are `{ "data": … }`; pages are
+`{ "data": [...], "total_count": n, "meta": { page, size, total_pages } }`. Errors are
+`{ timestamp, status, error, message, path, errors? }`.
 
-### Steps
+| Area | Endpoints |
+|------|-----------|
+| Auth | `POST /auth/signup` (201, 409 on duplicates) · `POST /auth/signin` · `POST /auth/refreshtoken` (single use) · `POST /auth/logout` |
+| Problems | `GET /problems?type&difficulty&search&mine&page&size&sortBy&sortDir` · `GET /problems/{id}` · `POST`/`PUT`/`DELETE /problems[/{id}]` (moderators: own problems only; admins: all) · `POST /problems/preview` |
+| Solving | `GET /problems/{id}/input` (your personal input) · `POST /problems/submit` · `GET /problems/{id}/status` · `GET /problems/submissions` |
+| Rankings | `GET /rankings?country&establishment` · `/rankings/me` · `/rankings/countries` · `/rankings/user/{id}` |
+| Users | `GET`/`PUT /users/me` · `PUT /users/me/password` · `GET /users/{username}` |
+| Admin | `GET /admin/stats` · `GET /admin/users?q` · `PUT /admin/users/{id}/roles` |
 
-1. Ensure PostgreSQL is running and the database is created:
-
-```bash
-# Create the database if it doesn't exist
-createdb Comp
-```
-
-2. Run the application:
-
-```bash
-# Using Maven
-mvn spring-boot:run
-
-# Or with a specific profile
-mvn spring-boot:run -Dspring-boot.run.profiles=local
-```
-
-3. The application will be available at `http://localhost:8080/api`
-
-## Testing
-
-The project includes both unit tests and integration tests.
-
-### Running Unit Tests
-
-Unit tests use the H2 in-memory database and don't require any external dependencies:
-
-```bash
-# Run only unit tests
-mvn test
-
-# Or with the unit-test profile
-mvn test -P unit-test
-```
-
-### Running Integration Tests
-
-Integration tests use TestContainers to spin up a PostgreSQL container:
-
-```bash
-# Run only integration tests
-mvn verify -P integration-test
-```
-
-### Running All Tests
-
-To run both unit and integration tests:
-
-```bash
-mvn verify
-```
-
-## Docker
-
-The application can be run using Docker and Docker Compose.
-
-### Building and Running with Docker Compose
-
-```bash
-# Build and start the containers
-docker-compose up -d
-
-# View logs
-docker-compose logs -f
-
-# Stop the containers
-docker-compose down
-```
-
-### Environment Variables in Docker
-
-Docker Compose will use the `.env` file for environment variables. You can override them by setting them in your environment or in the docker-compose.yml file.
-
-## API Documentation
-
-The API documentation is available through Swagger UI when the application is running:
-
-- Swagger UI: `http://localhost:8080/api/swagger-ui.html`
-- OpenAPI Spec: `http://localhost:8080/api/api-docs`
-
-## Project Structure
-
-```
-├── src
-│   ├── main
-│   │   ├── java
-│   │   │   └── com.comp.web
-│   │   │       ├── config        # Configuration classes
-│   │   │       ├── controller    # REST controllers
-│   │   │       ├── exception     # Exception handlers
-│   │   │       ├── model         # Entity and DTO classes
-│   │   │       ├── repository    # Data repositories
-│   │   │       ├── security      # Security configuration
-│   │   │       └── service       # Business logic
-│   │   └── resources
-│   │       ├── application.properties          # Common properties
-│   │       ├── application-local.properties    # Local profile
-│   │       ├── application-dev.properties      # Dev profile
-│   │       └── db/changelog                    # Liquibase migrations
-│   └── test
-│       ├── java                  # Test classes
-│       └── resources
-│           └── application-test.properties  # Test configuration
-├── .env.example                  # Example environment variables
-├── docker-compose.yml            # Docker Compose configuration
-├── Dockerfile                    # Docker build configuration
-└── pom.xml                       # Maven configuration
-```
+Problem generators are documented in [../docs/generators](../docs/generators/README.md).

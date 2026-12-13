@@ -49,7 +49,7 @@ public class AuthTokenFilter extends OncePerRequestFilter {
                 SecurityContextHolder.getContext().setAuthentication(authentication);
             }
         } catch (Exception e) {
-            logger.error("Cannot set user authentication: {}", e.getMessage());
+            logger.debug("Cannot set user authentication: {}", e.getMessage());
         }
 
         filterChain.doFilter(request, response);
@@ -66,8 +66,6 @@ public class AuthTokenFilter extends OncePerRequestFilter {
     }
 
     private boolean validateTokenInDatabase(String token) {
-        return tokenService.findByAccessToken(token)
-                .map(t -> !t.isInvoked() && t.getAccessTokenExpiryDate().isAfter(java.time.Instant.now()))
-                .orElse(false);
+        return tokenService.isAccessTokenActive(token);
     }
 }

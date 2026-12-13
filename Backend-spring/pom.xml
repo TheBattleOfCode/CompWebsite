@@ -18,8 +18,8 @@
 		<jjwt.version>0.12.3</jjwt.version>
 		<lombok.version>1.18.38</lombok.version>
 		<springdoc.version>2.3.0</springdoc.version>
-		<testcontainers.version>1.19.3</testcontainers.version>
-		<liquibase.version>4.25.1</liquibase.version>
+		<rhino.version>1.7.15</rhino.version>
+		<embedded-postgres.version>2.0.7</embedded-postgres.version>
 	</properties>
 	<dependencies>
 		<!-- Spring Boot Starters -->
@@ -92,6 +92,13 @@
 			<scope>provided</scope>
 		</dependency>
 
+		<!-- Sandboxed JavaScript engine for problem input/output generators -->
+		<dependency>
+			<groupId>org.mozilla</groupId>
+			<artifactId>rhino</artifactId>
+			<version>${rhino.version}</version>
+		</dependency>
+
 		<!-- Testing -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
@@ -103,22 +110,11 @@
 			<artifactId>spring-security-test</artifactId>
 			<scope>test</scope>
 		</dependency>
+		<!-- Real PostgreSQL without Docker: verifies Liquibase changelogs against JPA schema validation -->
 		<dependency>
-			<groupId>org.mockito</groupId>
-			<artifactId>mockito-inline</artifactId>
-			<version>5.2.0</version>
-			<scope>test</scope>
-		</dependency>
-		<dependency>
-			<groupId>org.testcontainers</groupId>
-			<artifactId>junit-jupiter</artifactId>
-			<version>${testcontainers.version}</version>
-			<scope>test</scope>
-		</dependency>
-		<dependency>
-			<groupId>org.testcontainers</groupId>
-			<artifactId>postgresql</artifactId>
-			<version>${testcontainers.version}</version>
+			<groupId>io.zonky.test</groupId>
+			<artifactId>embedded-postgres</artifactId>
+			<version>${embedded-postgres.version}</version>
 			<scope>test</scope>
 		</dependency>
 	</dependencies>

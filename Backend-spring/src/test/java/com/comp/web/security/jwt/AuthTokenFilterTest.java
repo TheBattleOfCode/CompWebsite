@@ -76,7 +76,7 @@ public class AuthTokenFilterTest {
         when(jwtUtils.validateJwtToken("valid_token")).thenReturn(true);
         when(jwtUtils.getUserNameFromJwtToken("valid_token")).thenReturn("testuser");
         when(userDetailsService.loadUserByUsername("testuser")).thenReturn(userDetails);
-        when(tokenService.findByAccessToken("valid_token")).thenReturn(Optional.of(token));
+        when(tokenService.isAccessTokenActive("valid_token")).thenReturn(isActive(token));
 
         // Act
         authTokenFilter.doFilterInternal(request, response, filterChain);
@@ -107,7 +107,7 @@ public class AuthTokenFilterTest {
         token.setInvoked(true);
         when(request.getHeader("Authorization")).thenReturn("Bearer valid_token");
         when(jwtUtils.validateJwtToken("valid_token")).thenReturn(true);
-        when(tokenService.findByAccessToken("valid_token")).thenReturn(Optional.of(token));
+        when(tokenService.isAccessTokenActive("valid_token")).thenReturn(isActive(token));
 
         // Act
         authTokenFilter.doFilterInternal(request, response, filterChain);
@@ -123,7 +123,7 @@ public class AuthTokenFilterTest {
         token.setAccessTokenExpiryDate(Instant.now().minusSeconds(3600));
         when(request.getHeader("Authorization")).thenReturn("Bearer valid_token");
         when(jwtUtils.validateJwtToken("valid_token")).thenReturn(true);
-        when(tokenService.findByAccessToken("valid_token")).thenReturn(Optional.of(token));
+        when(tokenService.isAccessTokenActive("valid_token")).thenReturn(isActive(token));
 
         // Act
         authTokenFilter.doFilterInternal(request, response, filterChain);
@@ -144,5 +144,10 @@ public class AuthTokenFilterTest {
         // Assert
         assertNull(SecurityContextHolder.getContext().getAuthentication());
         verify(filterChain).doFilter(request, response);
+    }
+
+    /** What TokenService reports for this stored token. */
+    private static boolean isActive(Token t) {
+        return !t.isInvoked() && t.getAccessTokenExpiryDate().isAfter(Instant.now());
     }
 }

@@ -1,96 +1,42 @@
 package com.comp.web.service;
 
 import com.comp.web.model.dto.request.CreateProblemRequest;
+import com.comp.web.model.dto.request.GeneratorPreviewRequest;
+import com.comp.web.model.dto.response.ChallengeResponse;
+import com.comp.web.model.dto.response.GeneratorPreviewResponse;
 import com.comp.web.model.dto.response.ProblemResponse;
+import com.comp.web.model.dto.response.ProblemStatusResponse;
 import com.comp.web.model.entity.EProblemType;
+import com.comp.web.security.CurrentUser;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
-import java.util.List;
-
 public interface ProblemService {
-    /**
-     * Create a new problem
-     *
-     * @param createProblemRequest the problem creation request
-     * @param createdByUserId the ID of the user creating the problem
-     * @return the created problem
-     */
-    ProblemResponse createProblem(CreateProblemRequest createProblemRequest, Long createdByUserId);
+
+    /** Creates a problem after checking that its generators run. */
+    ProblemResponse createProblem(CreateProblemRequest request, Long authorId);
+
+    ProblemResponse getProblem(Long id, CurrentUser viewer);
 
     /**
-     * Get a problem by ID
+     * Lists problems. Every filter is optional.
      *
-     * @param id the problem ID
-     * @return the problem
+     * @param mine only problems the viewer wrote
      */
-    ProblemResponse getProblemById(Long id);
+    Page<ProblemResponse> listProblems(EProblemType type, Integer difficulty, String search, boolean mine,
+                                       Pageable pageable, CurrentUser viewer);
 
-    /**
-     * Get all problems with pagination
-     *
-     * @param pageable pagination information
-     * @return a page of problems
-     */
-    Page<ProblemResponse> getAllProblems(Pageable pageable);
+    /** Updates a problem; if its generators changed, every user's pending input is regenerated. */
+    ProblemResponse updateProblem(Long id, CreateProblemRequest request, CurrentUser editor);
 
-    /**
-     * Get problems by type with pagination
-     *
-     * @param type the problem type
-     * @param pageable pagination information
-     * @return a page of problems
-     */
-    Page<ProblemResponse> getProblemsByType(EProblemType type, Pageable pageable);
+    /** Deletes a problem with its inputs and submissions, and takes its points back from the solvers. */
+    void deleteProblem(Long id, CurrentUser editor);
 
-    /**
-     * Get problems by difficulty level with pagination
-     *
-     * @param difficultyLevel the difficulty level
-     * @param pageable pagination information
-     * @return a page of problems
-     */
-    Page<ProblemResponse> getProblemsByDifficultyLevel(Integer difficultyLevel, Pageable pageable);
+    /** Runs generators once without saving anything. */
+    GeneratorPreviewResponse preview(GeneratorPreviewRequest request);
 
-    /**
-     * Get problems created by a specific user with pagination
-     *
-     * @param userId the user ID
-     * @param pageable pagination information
-     * @return a page of problems
-     */
-    Page<ProblemResponse> getProblemsByCreatedBy(Long userId, Pageable pageable);
+    /** Returns the user's personal input for the problem, generating it on first request. */
+    ChallengeResponse getOrCreateChallenge(Long problemId, Long userId);
 
-    /**
-     * Update a problem
-     *
-     * @param id the problem ID
-     * @param createProblemRequest the updated problem data
-     * @return the updated problem
-     */
-    ProblemResponse updateProblem(Long id, CreateProblemRequest createProblemRequest);
-
-    /**
-     * Delete a problem
-     *
-     * @param id the problem ID
-     */
-    void deleteProblem(Long id);
-
-    /**
-     * Generate input for a problem
-     *
-     * @param problemId the problem ID
-     * @return the generated input
-     */
-    String generateProblemInput(Long problemId);
-
-    /**
-     * Generate expected output for a problem given an input
-     *
-     * @param problemId the problem ID
-     * @param input the input
-     * @return the expected output
-     */
-    String generateProblemOutput(Long problemId, String input);
+    ProblemStatusResponse getStatus(Long problemId, Long userId);
 }

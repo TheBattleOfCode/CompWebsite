@@ -9,3 +9,5 @@ databaseChangeLog:
       file: db/changelog/changes/04-create-problem-tables.yaml
   - include:
       file: db/changelog/changes/05-add-user-profile-fields.yaml
+  - include:
+      file: db/changelog/changes/06-create-problem-challenges.yaml
