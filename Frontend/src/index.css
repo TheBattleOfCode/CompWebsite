@@ -1,0 +1,14 @@
+html,
+body,
+#root {
+	min-height: 100%;
+}
+
+.markdown code {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	font-size: 0.9em;
+}
+
+.markdown img {
+	max-width: 100%;
+}
