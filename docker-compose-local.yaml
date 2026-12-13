@@ -1,11 +1,17 @@
-version: "3"
+# A local PostgreSQL matching the backend's "local" profile defaults (see Backend-spring/.env.example).
+# Start it with: docker compose -f docker-compose-local.yaml up -d
 services:
   db:
-    image: 'postgres:latest'
-    container_name: 'db'
+    image: postgres:15
+    container_name: comp-db
     ports:
-      - 5432:5432
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_USER: root
       POSTGRES_PASSWORD: changeme
       POSTGRES_DB: Comp
+    volumes:
+      - comp-db-data:/var/lib/postgresql/data
+
+volumes:
+  comp-db-data:
