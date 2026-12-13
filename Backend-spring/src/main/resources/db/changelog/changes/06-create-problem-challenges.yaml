@@ -1,0 +1,115 @@
+databaseChangeLog:
+  - changeSet:
+      id: 06-create-problem-challenges
+      author: overhaul
+      comment: Per-user generated input and expected output, so answers are graded against the input the user saw.
+      changes:
+        - createTable:
+            tableName: problem_challenges
+            columns:
+              - column:
+                  name: id
+                  type: bigint
+                  autoIncrement: true
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: problem_id
+                  type: bigint
+                  constraints:
+                    nullable: false
+                    foreignKeyName: fk_problem_challenges_problem
+                    references: problems(id)
+              - column:
+                  name: user_id
+                  type: bigint
+                  constraints:
+                    nullable: false
+                    foreignKeyName: fk_problem_challenges_user
+                    references: users(id)
+              - column:
+                  name: input_data
+                  type: text
+                  constraints:
+                    nullable: false
+              - column:
+                  name: expected_output
+                  type: text
+                  constraints:
+                    nullable: false
+              - column:
+                  name: created_at
+                  type: timestamp
+                  constraints:
+                    nullable: false
+        - addUniqueConstraint:
+            tableName: problem_challenges
+            columnNames: user_id, problem_id
+            constraintName: uk_problem_challenges_user_problem
+
+  - changeSet:
+      id: 06-add-submission-indexes
+      author: overhaul
+      comment: Speeds up per-user and per-problem submission lookups (dashboards, rankings, solved flags).
+      changes:
+        - createIndex:
+            tableName: problem_submissions
+            indexName: idx_problem_submissions_user_problem
+            columns:
+              - column:
+                  name: user_id
+              - column:
+                  name: problem_id
+        - createIndex:
+            tableName: problem_submissions
+            indexName: idx_problem_submissions_problem
+            columns:
+              - column:
+                  name: problem_id
+        - createIndex:
+            tableName: tokens
+            indexName: idx_tokens_user
+            columns:
+              - column:
+                  name: user_id
+
+  - changeSet:
+      id: 06-widen-token-columns
+      author: overhaul
+      comment: Access tokens now carry a random id (jti) and can exceed 255 characters.
+      changes:
+        - modifyDataType:
+            tableName: tokens
+            columnName: access_token
+            newDataType: varchar(512)
+        - modifyDataType:
+            tableName: tokens
+            columnName: refresh_token
+            newDataType: varchar(512)
+
+  - changeSet:
+      id: 06-drop-unused-refresh-tokens
+      author: overhaul
+      comment: The refresh_tokens table was replaced by tokens and nothing reads it.
+      preConditions:
+        - onFail: MARK_RAN
+        - tableExists:
+            tableName: refresh_tokens
+      changes:
+        - dropTable:
+            tableName: refresh_tokens
+            cascadeConstraints: true
+
+  - changeSet:
+      id: 06-backfill-total-score
+      author: overhaul
+      comment: total_score had no NOT NULL constraint; null scores break ranking comparisons.
+      changes:
+        - update:
+            tableName: users
+            columns:
+              - column:
+                  name: total_score
+                  valueNumeric: 0
+            where: total_score IS NULL

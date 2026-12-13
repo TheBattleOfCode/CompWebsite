@@ -6,7 +6,8 @@ import com.comp.web.model.entity.User;
 import com.comp.web.repository.ProblemSubmissionRepository;
 import com.comp.web.repository.UserRepository;
 import com.comp.web.service.RankingService;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -14,134 +15,140 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 
 @Service
 public class RankingServiceImpl implements RankingService {
 
-    @Autowired
-    private UserRepository userRepository;
+    private static final Logger log = LoggerFactory.getLogger(RankingServiceImpl.class);
 
-    @Autowired
-    private ProblemSubmissionRepository problemSubmissionRepository;
+    private final UserRepository userRepository;
+    private final ProblemSubmissionRepository submissionRepository;
 
-    @Override
-    public Page<UserRankingResponse> getGlobalRankings(Pageable pageable) {
-        Page<User> users = userRepository.findAllByOrderByGlobalRankAsc(pageable);
-        List<UserRankingResponse> rankings = users.getContent().stream()
-                .map(this::mapUserToRankingResponse)
-                .collect(Collectors.toList());
-        
-        return new PageImpl<>(rankings, pageable, users.getTotalElements());
+    public RankingServiceImpl(UserRepository userRepository, ProblemSubmissionRepository submissionRepository) {
+        this.userRepository = userRepository;
+        this.submissionRepository = submissionRepository;
     }
 
     @Override
-    public Page<UserRankingResponse> getCountryRankings(String countryCode, Pageable pageable) {
-        Page<User> users = userRepository.findByCountryCodeOrderByCountryRankAsc(countryCode, pageable);
-        List<UserRankingResponse> rankings = users.getContent().stream()
-                .map(this::mapUserToRankingResponse)
-                .collect(Collectors.toList());
-        
-        return new PageImpl<>(rankings, pageable, users.getTotalElements());
-    }
+    @Transactional(readOnly = true)
+    public Page<UserRankingResponse> getLeaderboard(String countryCode, String establishment, Pageable pageable) {
+        String country = normalizeCountry(countryCode);
+        String school = blankToNull(establishment);
+        Page<User> users = userRepository.findLeaderboard(country, school, pageable);
+        List<User> rows = users.getContent();
+        Map<Long, long[]> stats = stats(rows);
 
-    @Override
-    public Page<UserRankingResponse> getEstablishmentRankings(Long establishmentId, Pageable pageable) {
-        // In this implementation, we're using the establishment name directly
-        // In a more complex system, you might have an Establishment entity with an ID
-        User user = userRepository.findById(establishmentId)
-                .orElseThrow(() -> new ResourceNotFoundException("User", "id", establishmentId));
-        
-        if (user.getEstablishment() == null) {
-            throw new ResourceNotFoundException("Establishment", "user id", establishmentId);
+        List<UserRankingResponse> result = new ArrayList<>(rows.size());
+        Integer previousScore = null;
+        int rank = 0;
+        for (int i = 0; i < rows.size(); i++) {
+            User user = rows.get(i);
+            int score = score(user);
+            if (previousScore == null) {
+                rank = (int) userRepository.countAhead(score, country, school) + 1;
+            } else if (score != previousScore) {
+                rank = (int) pageable.getOffset() + i + 1;
+            }
+            previousScore = score;
+            UserRankingResponse row = toResponse(user, stats.get(user.getId()));
+            row.setRank(rank);
+            result.add(row);
         }
-        
-        Page<User> users = userRepository.findByEstablishmentOrderByEstablishmentRankAsc(user.getEstablishment(), pageable);
-        List<UserRankingResponse> rankings = users.getContent().stream()
-                .map(this::mapUserToRankingResponse)
-                .collect(Collectors.toList());
-        
-        return new PageImpl<>(rankings, pageable, users.getTotalElements());
+        return new PageImpl<>(result, pageable, users.getTotalElements());
     }
 
     @Override
+    @Transactional(readOnly = true)
     public UserRankingResponse getUserRanking(Long userId) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
-        
-        return mapUserToRankingResponse(user);
+        UserRankingResponse response = toResponse(user, stats(List.of(user)).get(user.getId()));
+        response.setRank(response.getGlobalRank());
+        return response;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<String> getCountries() {
+        return userRepository.findDistinctCountries();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<String> getEstablishments() {
+        return userRepository.findDistinctEstablishments();
     }
 
     @Override
     @Transactional
-    @Scheduled(cron = "0 0 * * * *") // Run every hour
+    @Scheduled(cron = "${app.rankings.recalculate-cron:0 30 3 * * *}")
     public void recalculateRankings() {
-        // Recalculate total scores
-        List<User> allUsers = userRepository.findAll();
-        for (User user : allUsers) {
-            Integer totalScore = problemSubmissionRepository.getTotalScoreByUser(user);
-            if (totalScore == null) {
-                totalScore = 0;
-            }
-            user.setTotalScore(totalScore);
+        Map<Long, Integer> totals = new HashMap<>();
+        for (Object[] row : submissionRepository.totalScoresByUser()) {
+            totals.put((Long) row[0], ((Number) row[1]).intValue());
         }
-        userRepository.saveAll(allUsers);
-        
-        // Recalculate global rankings
-        List<User> globalRankedUsers = userRepository.findAllByOrderByTotalScoreDesc();
-        for (int i = 0; i < globalRankedUsers.size(); i++) {
-            User user = globalRankedUsers.get(i);
-            userRepository.updateGlobalRank(user.getId(), i + 1);
-        }
-        
-        // Recalculate country rankings
-        List<String> countries = allUsers.stream()
-                .map(User::getCountryCode)
-                .filter(countryCode -> countryCode != null && !countryCode.isEmpty())
-                .distinct()
-                .collect(Collectors.toList());
-        
-        for (String countryCode : countries) {
-            List<User> countryUsers = userRepository.findByCountryCodeOrderByTotalScoreDesc(countryCode);
-            for (int i = 0; i < countryUsers.size(); i++) {
-                User user = countryUsers.get(i);
-                userRepository.updateCountryRank(user.getId(), i + 1);
+        int fixed = 0;
+        for (User user : userRepository.findAll()) {
+            int expected = totals.getOrDefault(user.getId(), 0);
+            if (!Objects.equals(user.getTotalScore(), expected)) {
+                user.setTotalScore(expected);
+                fixed++;
             }
         }
-        
-        // Recalculate establishment rankings
-        List<String> establishments = allUsers.stream()
-                .map(User::getEstablishment)
-                .filter(establishment -> establishment != null && !establishment.isEmpty())
-                .distinct()
-                .collect(Collectors.toList());
-        
-        for (String establishment : establishments) {
-            List<User> establishmentUsers = userRepository.findByEstablishmentOrderByTotalScoreDesc(establishment);
-            for (int i = 0; i < establishmentUsers.size(); i++) {
-                User user = establishmentUsers.get(i);
-                userRepository.updateEstablishmentRank(user.getId(), i + 1);
-            }
+        if (fixed > 0) {
+            log.info("Recalculated total scores: {} users corrected", fixed);
         }
     }
-    
-    private UserRankingResponse mapUserToRankingResponse(User user) {
-        Long solvedProblems = problemSubmissionRepository.countSolvedProblemsByUser(user);
-        
+
+    /** [submissions, problems solved] per user id. */
+    private Map<Long, long[]> stats(List<User> users) {
+        Map<Long, long[]> stats = new HashMap<>();
+        if (users.isEmpty()) {
+            return stats;
+        }
+        List<Long> ids = users.stream().map(User::getId).toList();
+        for (Object[] row : submissionRepository.statsByUsers(ids)) {
+            stats.put((Long) row[0], new long[]{((Number) row[1]).longValue(), ((Number) row[2]).longValue()});
+        }
+        return stats;
+    }
+
+    private UserRankingResponse toResponse(User user, long[] stats) {
+        int score = score(user);
+        String country = user.getCountryCode();
+        String school = blankToNull(user.getEstablishment());
         return UserRankingResponse.builder()
                 .userId(user.getId())
                 .username(user.getUsername())
                 .displayName(user.getDisplayName() != null ? user.getDisplayName() : user.getUsername())
                 .profileImageUrl(user.getProfileImageUrl())
-                .globalRank(user.getGlobalRank())
-                .countryRank(user.getCountryRank())
-                .establishmentRank(user.getEstablishmentRank())
-                .country(user.getCountryCode())
+                .globalRank((int) userRepository.countAhead(score, null, null) + 1)
+                .countryRank(country == null ? null : (int) userRepository.countAhead(score, country, null) + 1)
+                .establishmentRank(school == null ? null : (int) userRepository.countAhead(score, null, school) + 1)
+                .country(country)
                 .establishment(user.getEstablishment())
-                .totalScore(user.getTotalScore())
-                .solvedProblems(solvedProblems != null ? solvedProblems.intValue() : 0)
-                .totalSubmissions(0) // This would require a new query to count all submissions
+                .totalScore(score)
+                .solvedProblems(stats == null ? 0 : (int) stats[1])
+                .totalSubmissions(stats == null ? 0 : (int) stats[0])
                 .build();
+    }
+
+    private static int score(User user) {
+        return user.getTotalScore() == null ? 0 : user.getTotalScore();
+    }
+
+    private static String normalizeCountry(String countryCode) {
+        String code = blankToNull(countryCode);
+        return code == null ? null : code.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 }

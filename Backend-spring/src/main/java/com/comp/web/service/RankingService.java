@@ -4,44 +4,23 @@ import com.comp.web.model.dto.response.UserRankingResponse;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
+import java.util.List;
+
+/**
+ * Leaderboards. Ranks are computed from current scores on every request (equal scores share a rank:
+ * 1, 1, 3), so they are never stale.
+ */
 public interface RankingService {
-    /**
-     * Get global rankings of users based on their total score
-     *
-     * @param pageable pagination information
-     * @return a page of user rankings
-     */
-    Page<UserRankingResponse> getGlobalRankings(Pageable pageable);
 
-    /**
-     * Get rankings of users from a specific country
-     *
-     * @param countryCode the country code (ISO 3166-1 alpha-2)
-     * @param pageable pagination information
-     * @return a page of user rankings
-     */
-    Page<UserRankingResponse> getCountryRankings(String countryCode, Pageable pageable);
+    /** The leaderboard, optionally narrowed to a country code and/or an establishment name. */
+    Page<UserRankingResponse> getLeaderboard(String countryCode, String establishment, Pageable pageable);
 
-    /**
-     * Get rankings of users from a specific establishment
-     *
-     * @param establishmentId the establishment ID
-     * @param pageable pagination information
-     * @return a page of user rankings
-     */
-    Page<UserRankingResponse> getEstablishmentRankings(Long establishmentId, Pageable pageable);
-
-    /**
-     * Get the ranking of a specific user
-     *
-     * @param userId the user ID
-     * @return the user's ranking information
-     */
     UserRankingResponse getUserRanking(Long userId);
 
-    /**
-     * Recalculate rankings for all users
-     * This method should be called periodically or after significant changes
-     */
+    List<String> getCountries();
+
+    List<String> getEstablishments();
+
+    /** Recomputes every user's total score from their submissions, repairing any drift. */
     void recalculateRankings();
 }

@@ -1,67 +1,72 @@
 package com.comp.web.repository;
 
+import com.comp.web.model.entity.ERole;
 import com.comp.web.model.entity.User;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
 
 @Repository
 public interface UserRepository extends JpaRepository<User, Long> {
+
     Optional<User> findByUsername(String username);
+
+    Optional<User> findByUsernameIgnoreCase(String username);
 
     Boolean existsByUsername(String username);
 
     Boolean existsByEmail(String email);
 
-    // Find users ordered by total score (for global ranking)
-    @Query("SELECT u FROM User u ORDER BY u.totalScore DESC")
-    List<User> findAllByOrderByTotalScoreDesc();
+    boolean existsByUsernameIgnoreCase(String username);
 
-    // Find users from a specific country ordered by total score
-    @Query("SELECT u FROM User u WHERE u.countryCode = ?1 ORDER BY u.totalScore DESC")
-    List<User> findByCountryCodeOrderByTotalScoreDesc(String countryCode);
+    boolean existsByEmailIgnoreCase(String email);
 
-    // Find users from a specific establishment ordered by total score
-    @Query("SELECT u FROM User u WHERE u.establishment = ?1 ORDER BY u.totalScore DESC")
-    List<User> findByEstablishmentOrderByTotalScoreDesc(String establishment);
+    boolean existsByEmailIgnoreCaseAndIdNot(String email, Long id);
 
-    // Get users with pagination for global ranking
-    Page<User> findAllByOrderByGlobalRankAsc(Pageable pageable);
+    /**
+     * Leaderboard order, optionally narrowed to a country and/or an establishment.
+     * Ties are broken by username so pages are stable.
+     */
+    @Query("SELECT u FROM User u WHERE (CAST(:country AS String) IS NULL OR u.countryCode = CAST(:country AS String)) "
+            + "AND (CAST(:establishment AS String) IS NULL OR LOWER(u.establishment) = LOWER(CAST(:establishment AS String))) "
+            + "ORDER BY u.totalScore DESC, u.username ASC")
+    Page<User> findLeaderboard(@Param("country") String country,
+                               @Param("establishment") String establishment,
+                               Pageable pageable);
 
-    // Get users with pagination for country ranking
-    Page<User> findByCountryCodeOrderByCountryRankAsc(String countryCode, Pageable pageable);
+    /** Users strictly ahead of the given score in the same scope: their count plus one is the rank. */
+    @Query("SELECT COUNT(u) FROM User u WHERE u.totalScore > :score "
+            + "AND (CAST(:country AS String) IS NULL OR u.countryCode = CAST(:country AS String)) "
+            + "AND (CAST(:establishment AS String) IS NULL OR LOWER(u.establishment) = LOWER(CAST(:establishment AS String)))")
+    long countAhead(@Param("score") int score,
+                    @Param("country") String country,
+                    @Param("establishment") String establishment);
 
-    // Get users with pagination for establishment ranking
-    Page<User> findByEstablishmentOrderByEstablishmentRankAsc(String establishment, Pageable pageable);
+    @Query("SELECT u FROM User u WHERE (CAST(:q AS String) IS NULL OR LOWER(u.username) LIKE LOWER(CONCAT('%', CAST(:q AS String), '%')) "
+            + "OR LOWER(u.email) LIKE LOWER(CONCAT('%', CAST(:q AS String), '%')))")
+    Page<User> search(@Param("q") String q, Pageable pageable);
 
-    // Update global rank for a user
+    @Query("SELECT COUNT(DISTINCT u) FROM User u JOIN u.roles r WHERE r.name = :role")
+    long countByRole(@Param("role") ERole role);
+
+    @Query("SELECT DISTINCT u.countryCode FROM User u WHERE u.countryCode IS NOT NULL ORDER BY u.countryCode")
+    List<String> findDistinctCountries();
+
+    @Query("SELECT DISTINCT u.establishment FROM User u WHERE u.establishment IS NOT NULL ORDER BY u.establishment")
+    List<String> findDistinctEstablishments();
+
     @Modifying
-    @Transactional
-    @Query("UPDATE User u SET u.globalRank = ?2 WHERE u.id = ?1")
-    void updateGlobalRank(Long userId, Integer rank);
+    @Query("UPDATE User u SET u.totalScore = :totalScore WHERE u.id = :userId")
+    void updateTotalScore(@Param("userId") Long userId, @Param("totalScore") Integer totalScore);
 
-    // Update country rank for a user
     @Modifying
-    @Transactional
-    @Query("UPDATE User u SET u.countryRank = ?2 WHERE u.id = ?1")
-    void updateCountryRank(Long userId, Integer rank);
-
-    // Update establishment rank for a user
-    @Modifying
-    @Transactional
-    @Query("UPDATE User u SET u.establishmentRank = ?2 WHERE u.id = ?1")
-    void updateEstablishmentRank(Long userId, Integer rank);
-
-    // Update total score for a user
-    @Modifying
-    @Transactional
-    @Query("UPDATE User u SET u.totalScore = ?2 WHERE u.id = ?1")
-    void updateTotalScore(Long userId, Integer totalScore);
+    @Query("UPDATE User u SET u.totalScore = COALESCE(u.totalScore, 0) + :points WHERE u.id = :userId")
+    void addToTotalScore(@Param("userId") Long userId, @Param("points") int points);
 }

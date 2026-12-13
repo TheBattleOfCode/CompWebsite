@@ -42,3 +42,8 @@ docker-compose.yml
 
 # Tests
 src/test/
+
+# Secrets
+.env
+.env.*
+!.env.example

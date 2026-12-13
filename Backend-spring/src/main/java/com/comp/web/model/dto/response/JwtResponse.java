@@ -13,11 +13,17 @@ import java.util.List;
 @NoArgsConstructor
 @AllArgsConstructor
 public class JwtResponse {
+
     @JsonProperty("access_token")
     private String token;
+
+    @Builder.Default
+    @JsonProperty("token_type")
     private String type = "Bearer";
+
     @JsonProperty("refresh_token")
     private String refreshToken;
+
     private Long id;
     private String username;
     private String email;

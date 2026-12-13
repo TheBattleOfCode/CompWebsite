@@ -1,18 +1,20 @@
 package com.comp.web.service.impl;
 
+import com.comp.web.exception.BadRequestException;
 import com.comp.web.exception.ResourceNotFoundException;
 import com.comp.web.model.dto.request.SubmitProblemRequest;
 import com.comp.web.model.dto.response.ProblemSubmissionResponse;
 import com.comp.web.model.dto.response.SubmissionResultResponse;
 import com.comp.web.model.entity.Problem;
+import com.comp.web.model.entity.ProblemChallenge;
 import com.comp.web.model.entity.ProblemSubmission;
 import com.comp.web.model.entity.User;
+import com.comp.web.repository.ProblemChallengeRepository;
 import com.comp.web.repository.ProblemRepository;
 import com.comp.web.repository.ProblemSubmissionRepository;
 import com.comp.web.repository.UserRepository;
-import com.comp.web.service.ProblemService;
+import com.comp.web.service.AnswerMatcher;
 import com.comp.web.service.ProblemSubmissionService;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -21,109 +23,120 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ProblemSubmissionServiceImpl implements ProblemSubmissionService {
 
-    @Autowired
-    private ProblemSubmissionRepository problemSubmissionRepository;
+    private final ProblemSubmissionRepository submissionRepository;
+    private final ProblemRepository problemRepository;
+    private final UserRepository userRepository;
+    private final ProblemChallengeRepository challengeRepository;
 
-    @Autowired
-    private ProblemRepository problemRepository;
-
-    @Autowired
-    private UserRepository userRepository;
-
-    @Autowired
-    private ProblemService problemService;
+    public ProblemSubmissionServiceImpl(ProblemSubmissionRepository submissionRepository,
+                                        ProblemRepository problemRepository,
+                                        UserRepository userRepository,
+                                        ProblemChallengeRepository challengeRepository) {
+        this.submissionRepository = submissionRepository;
+        this.problemRepository = problemRepository;
+        this.userRepository = userRepository;
+        this.challengeRepository = challengeRepository;
+    }
 
     @Override
     @Transactional
-    public SubmissionResultResponse submitProblem(SubmitProblemRequest submitProblemRequest, Long userId) {
-        Problem problem = problemRepository.findById(submitProblemRequest.getProblemId())
-                .orElseThrow(() -> new ResourceNotFoundException("Problem", "id", submitProblemRequest.getProblemId()));
-
+    public SubmissionResultResponse submitProblem(SubmitProblemRequest request, Long userId) {
+        Long problemId = request.getProblemId();
+        Problem problem = problemRepository.findById(problemId)
+                .orElseThrow(() -> new ResourceNotFoundException("Problem", "id", problemId));
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
 
-        // Generate a random input for the problem
-        String input = problemService.generateProblemInput(problem.getId());
+        // The lock serialises this user's submissions to this problem, so points cannot be awarded twice.
+        ProblemChallenge challenge = challengeRepository.findForUpdate(userId, problemId)
+                .orElseThrow(() -> new BadRequestException(
+                        "Get your input for this problem before submitting an answer"));
 
-        // Generate the expected output for the input
-        String expectedOutput = problemService.generateProblemOutput(problem.getId(), input);
+        boolean alreadySolved = submissionRepository.existsByUserAndProblemAndIsCorrectTrue(user, problem);
+        boolean correct = AnswerMatcher.matches(request.getAnswer(), challenge.getExpectedOutput());
+        int awarded = correct && !alreadySolved ? problem.getMaxScore() : 0;
 
-        // Compare the submitted answer with the expected output
-        boolean isCorrect = submitProblemRequest.getAnswer().trim().equals(expectedOutput.trim());
-
-        // Calculate score based on correctness and problem max score
-        int score = isCorrect ? problem.getMaxScore() : 0;
-
-        // Create and save the submission
         ProblemSubmission submission = new ProblemSubmission();
         submission.setProblem(problem);
         submission.setUser(user);
-        submission.setSubmittedAnswer(submitProblemRequest.getAnswer());
-        submission.setIsCorrect(isCorrect);
-        submission.setScore(score);
+        submission.setSubmittedAnswer(request.getAnswer());
+        submission.setIsCorrect(correct);
+        submission.setScore(awarded);
+        ProblemSubmission saved = submissionRepository.save(submission);
 
-        ProblemSubmission savedSubmission = problemSubmissionRepository.save(submission);
+        int total = (user.getTotalScore() == null ? 0 : user.getTotalScore()) + awarded;
+        if (awarded > 0) {
+            // An atomic SQL increment: a read-modify-write here could lose points to a concurrent
+            // correct answer on another problem.
+            userRepository.addToTotalScore(userId, awarded);
+        }
 
-        // Create and return the submission result
         return SubmissionResultResponse.builder()
-                .submissionId(savedSubmission.getId())
-                .isCorrect(isCorrect)
-                .score(score)
-                .message(isCorrect ? "Correct answer!" : "Incorrect answer. Try again.")
+                .submissionId(saved.getId())
+                .isCorrect(correct)
+                .score(awarded)
+                .alreadySolved(alreadySolved)
+                .totalScore(total)
+                .message(message(correct, alreadySolved, awarded))
                 .build();
     }
 
-    @Override
-    public ProblemSubmissionResponse getSubmissionById(Long id) {
-        ProblemSubmission submission = problemSubmissionRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Submission", "id", id));
-        return mapSubmissionToResponse(submission);
+    private static String message(boolean correct, boolean alreadySolved, int awarded) {
+        if (!correct) {
+            return "Incorrect answer. Try again.";
+        }
+        if (alreadySolved) {
+            return "Correct again! You already earned the points for this problem.";
+        }
+        return "Correct answer! +" + awarded + " points.";
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<ProblemSubmissionResponse> getSubmissionsByUser(Long userId, Pageable pageable) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
-        return problemSubmissionRepository.findByUser(user, pageable)
-                .map(this::mapSubmissionToResponse);
+        return submissionRepository.findByUser(user, pageable).map(ProblemSubmissionServiceImpl::toResponse);
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<ProblemSubmissionResponse> getSubmissionsByProblem(Long problemId, Pageable pageable) {
         Problem problem = problemRepository.findById(problemId)
                 .orElseThrow(() -> new ResourceNotFoundException("Problem", "id", problemId));
-        return problemSubmissionRepository.findByProblem(problem, pageable)
-                .map(this::mapSubmissionToResponse);
+        return submissionRepository.findByProblem(problem, pageable).map(ProblemSubmissionServiceImpl::toResponse);
     }
 
     @Override
+    @Transactional(readOnly = true)
     public ProblemSubmissionResponse getBestSubmissionByUserAndProblem(Long userId, Long problemId) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
         Problem problem = problemRepository.findById(problemId)
                 .orElseThrow(() -> new ResourceNotFoundException("Problem", "id", problemId));
-
-        return problemSubmissionRepository.findBestSubmissionByUserAndProblem(user, problem)
-                .map(this::mapSubmissionToResponse)
-                .orElseThrow(() -> new ResourceNotFoundException("Submission", "user and problem", userId + ", " + problemId));
+        return submissionRepository.findFirstByUserAndProblemOrderByScoreDescSubmittedAtAsc(user, problem)
+                .map(ProblemSubmissionServiceImpl::toResponse)
+                .orElseThrow(() -> new ResourceNotFoundException("No submission for this problem yet"));
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Long countSolvedProblemsByUser(Long userId) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
-        return problemSubmissionRepository.countSolvedProblemsByUser(user);
+        Long count = submissionRepository.countSolvedProblemsByUser(user);
+        return count == null ? 0L : count;
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Integer getTotalScoreByUser(Long userId) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
-        Integer totalScore = problemSubmissionRepository.getTotalScoreByUser(user);
-        return totalScore != null ? totalScore : 0;
+        return user.getTotalScore() == null ? 0 : user.getTotalScore();
     }
 
-    private ProblemSubmissionResponse mapSubmissionToResponse(ProblemSubmission submission) {
+    private static ProblemSubmissionResponse toResponse(ProblemSubmission submission) {
         return ProblemSubmissionResponse.builder()
                 .id(submission.getId())
                 .problemId(submission.getProblem().getId())

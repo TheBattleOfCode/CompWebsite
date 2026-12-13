@@ -1,13 +1,18 @@
 package com.comp.web.controller;
 
 import com.comp.web.model.dto.request.CreateProblemRequest;
+import com.comp.web.model.dto.request.GeneratorPreviewRequest;
 import com.comp.web.model.dto.request.SubmitProblemRequest;
+import com.comp.web.model.dto.response.ChallengeResponse;
+import com.comp.web.model.dto.response.GeneratorPreviewResponse;
 import com.comp.web.model.dto.response.PageDto;
 import com.comp.web.model.dto.response.ProblemResponse;
+import com.comp.web.model.dto.response.ProblemStatusResponse;
 import com.comp.web.model.dto.response.ProblemSubmissionResponse;
 import com.comp.web.model.dto.response.SingleResultDto;
 import com.comp.web.model.dto.response.SubmissionResultResponse;
 import com.comp.web.model.entity.EProblemType;
+import com.comp.web.security.CurrentUser;
 import com.comp.web.service.ProblemService;
 import com.comp.web.service.ProblemSubmissionService;
 import com.comp.web.service.impl.UserDetailsImpl;
@@ -15,259 +20,200 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
-@CrossOrigin(origins = "*", maxAge = 3600)
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 @RestController
 @RequestMapping("/problems")
-@Tag(name = "Problems", description = "Problem management API")
+@Tag(name = "Problems", description = "Problems, personal inputs and submissions")
+@SecurityRequirement(name = "bearerAuth")
 public class ProblemController {
 
-    @Autowired
-    private ProblemService problemService;
+    /** API sort keys and the entity properties they map to. */
+    private static final Map<String, String> SORTABLE = new LinkedHashMap<>();
 
-    @Autowired
-    private ProblemSubmissionService problemSubmissionService;
+    static {
+        SORTABLE.put("id", "id");
+        SORTABLE.put("title", "title");
+        SORTABLE.put("difficulty_level", "difficultyLevel");
+        SORTABLE.put("difficultyLevel", "difficultyLevel");
+        SORTABLE.put("max_score", "maxScore");
+        SORTABLE.put("maxScore", "maxScore");
+        SORTABLE.put("created_at", "createdAt");
+        SORTABLE.put("createdAt", "createdAt");
+    }
+
+    private final ProblemService problemService;
+    private final ProblemSubmissionService submissionService;
+
+    public ProblemController(ProblemService problemService, ProblemSubmissionService submissionService) {
+        this.problemService = problemService;
+        this.submissionService = submissionService;
+    }
 
     @GetMapping
-    @Operation(
-            summary = "Get all problems",
-            description = "Get all problems with pagination",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
+    @Operation(summary = "List problems",
+            description = "Optional filters: type, difficulty, search (in titles), mine (problems you wrote)")
     public ResponseEntity<PageDto<ProblemResponse>> getAllProblems(
+            @AuthenticationPrincipal UserDetailsImpl user,
+            @RequestParam(required = false) EProblemType type,
+            @RequestParam(required = false) Integer difficulty,
+            @RequestParam(required = false) String search,
+            @RequestParam(defaultValue = "false") boolean mine,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(defaultValue = "id") String sortBy,
             @RequestParam(defaultValue = "asc") String sortDir) {
-
-        Sort.Direction direction = sortDir.equalsIgnoreCase("desc") ? Sort.Direction.DESC : Sort.Direction.ASC;
-        Pageable pageable = PageRequest.of(page, size, Sort.by(direction, sortBy));
-        Page<ProblemResponse> problemsPage = problemService.getAllProblems(pageable);
-
-        PageDto<ProblemResponse> response = PageDto.<ProblemResponse>builder()
-                .data(problemsPage.getContent())
-                .totalCount(problemsPage.getTotalElements())
-                .meta(null)
-                .build();
-
-        return ResponseEntity.ok(response);
+        Pageable pageable = PageRequests.of(page, size, sortBy, sortDir, SORTABLE);
+        return ResponseEntity.ok(PageRequests.toDto(
+                problemService.listProblems(type, difficulty, search, mine, pageable, CurrentUser.of(user))));
     }
 
     @GetMapping("/{id}")
-    @Operation(
-            summary = "Get problem by ID",
-            description = "Get a problem by its ID",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
-    public ResponseEntity<SingleResultDto<ProblemResponse>> getProblemById(@PathVariable Long id) {
-        ProblemResponse problem = problemService.getProblemById(id);
-        SingleResultDto<ProblemResponse> response = SingleResultDto.<ProblemResponse>builder()
-                .data(problem)
-                .build();
-        return ResponseEntity.ok(response);
+    @Operation(summary = "Get a problem")
+    public ResponseEntity<SingleResultDto<ProblemResponse>> getProblemById(
+            @AuthenticationPrincipal UserDetailsImpl user, @PathVariable Long id) {
+        return ok(problemService.getProblem(id, CurrentUser.of(user)));
     }
 
     @GetMapping("/type/{type}")
-    @Operation(
-            summary = "Get problems by type",
-            description = "Get problems by type with pagination",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
+    @Operation(summary = "List problems of one type", description = "Same as GET /problems?type=")
     public ResponseEntity<PageDto<ProblemResponse>> getProblemsByType(
+            @AuthenticationPrincipal UserDetailsImpl user,
             @PathVariable EProblemType type,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
-
-        Pageable pageable = PageRequest.of(page, size);
-        Page<ProblemResponse> problemsPage = problemService.getProblemsByType(type, pageable);
-
-        PageDto<ProblemResponse> response = PageDto.<ProblemResponse>builder()
-                .data(problemsPage.getContent())
-                .totalCount(problemsPage.getTotalElements())
-                .meta(null)
-                .build();
-
-        return ResponseEntity.ok(response);
+        return ResponseEntity.ok(PageRequests.toDto(problemService.listProblems(type, null, null, false,
+                PageRequests.of(page, size, Sort.by("id")), CurrentUser.of(user))));
     }
 
     @GetMapping("/difficulty/{level}")
-    @Operation(
-            summary = "Get problems by difficulty level",
-            description = "Get problems by difficulty level with pagination",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
+    @Operation(summary = "List problems of one difficulty", description = "Same as GET /problems?difficulty=")
     public ResponseEntity<PageDto<ProblemResponse>> getProblemsByDifficultyLevel(
+            @AuthenticationPrincipal UserDetailsImpl user,
             @PathVariable Integer level,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
-
-        Pageable pageable = PageRequest.of(page, size);
-        Page<ProblemResponse> problemsPage = problemService.getProblemsByDifficultyLevel(level, pageable);
-
-        PageDto<ProblemResponse> response = PageDto.<ProblemResponse>builder()
-                .data(problemsPage.getContent())
-                .totalCount(problemsPage.getTotalElements())
-                .meta(null)
-                .build();
-
-        return ResponseEntity.ok(response);
+        return ResponseEntity.ok(PageRequests.toDto(problemService.listProblems(null, level, null, false,
+                PageRequests.of(page, size, Sort.by("id")), CurrentUser.of(user))));
     }
 
     @PostMapping
     @PreAuthorize("hasRole('MODERATOR') or hasRole('ADMIN')")
-    @Operation(
-            summary = "Create a new problem",
-            description = "Create a new problem (requires MODERATOR or ADMIN role)",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
-    public ResponseEntity<SingleResultDto<ProblemResponse>> createProblem(@Valid @RequestBody CreateProblemRequest createProblemRequest) {
-        UserDetailsImpl userDetails = getCurrentUser();
-        ProblemResponse problem = problemService.createProblem(createProblemRequest, userDetails.getId());
-        SingleResultDto<ProblemResponse> response = SingleResultDto.<ProblemResponse>builder()
-                .data(problem)
-                .build();
-        return ResponseEntity.ok(response);
+    @Operation(summary = "Create a problem",
+            description = "Moderators and admins. The generators are run once first; a failing generator gives 400")
+    public ResponseEntity<SingleResultDto<ProblemResponse>> createProblem(
+            @AuthenticationPrincipal UserDetailsImpl user, @Valid @RequestBody CreateProblemRequest request) {
+        ProblemResponse created = problemService.createProblem(request, user.getId());
+        return ResponseEntity.status(HttpStatus.CREATED).body(new SingleResultDto<>(created));
+    }
+
+    @PostMapping("/preview")
+    @PreAuthorize("hasRole('MODERATOR') or hasRole('ADMIN')")
+    @Operation(summary = "Dry-run generators", description = "Runs the generators once and returns the input and output")
+    public ResponseEntity<SingleResultDto<GeneratorPreviewResponse>> preview(
+            @Valid @RequestBody GeneratorPreviewRequest request) {
+        return ok(problemService.preview(request));
     }
 
     @PutMapping("/{id}")
     @PreAuthorize("hasRole('MODERATOR') or hasRole('ADMIN')")
-    @Operation(
-            summary = "Update a problem",
-            description = "Update an existing problem (requires MODERATOR or ADMIN role)",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
+    @Operation(summary = "Update a problem", description = "Its author (a moderator) or an admin")
     public ResponseEntity<SingleResultDto<ProblemResponse>> updateProblem(
+            @AuthenticationPrincipal UserDetailsImpl user,
             @PathVariable Long id,
-            @Valid @RequestBody CreateProblemRequest createProblemRequest) {
-
-        ProblemResponse problem = problemService.updateProblem(id, createProblemRequest);
-        SingleResultDto<ProblemResponse> response = SingleResultDto.<ProblemResponse>builder()
-                .data(problem)
-                .build();
-        return ResponseEntity.ok(response);
+            @Valid @RequestBody CreateProblemRequest request) {
+        return ok(problemService.updateProblem(id, request, CurrentUser.of(user)));
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasRole('ADMIN')")
-    @Operation(
-            summary = "Delete a problem",
-            description = "Delete a problem (requires ADMIN role)",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
-    public ResponseEntity<Void> deleteProblem(@PathVariable Long id) {
-        problemService.deleteProblem(id);
+    @PreAuthorize("hasRole('MODERATOR') or hasRole('ADMIN')")
+    @Operation(summary = "Delete a problem",
+            description = "Its author (a moderator) or an admin. Removes its submissions and takes back their points")
+    public ResponseEntity<Void> deleteProblem(@AuthenticationPrincipal UserDetailsImpl user, @PathVariable Long id) {
+        problemService.deleteProblem(id, CurrentUser.of(user));
         return ResponseEntity.noContent().build();
     }
 
+    @GetMapping({"/{id}/input", "/{id}/generate-input"})
+    @Operation(summary = "Get your input",
+            description = "Your personal input for the problem. It is generated once and stays the same")
+    public ResponseEntity<SingleResultDto<ChallengeResponse>> getInput(
+            @AuthenticationPrincipal UserDetailsImpl user, @PathVariable Long id) {
+        return ok(problemService.getOrCreateChallenge(id, user.getId()));
+    }
+
+    @GetMapping("/{id}/status")
+    @Operation(summary = "Your progress on a problem", description = "Whether you solved it, attempts and best score")
+    public ResponseEntity<SingleResultDto<ProblemStatusResponse>> getStatus(
+            @AuthenticationPrincipal UserDetailsImpl user, @PathVariable Long id) {
+        return ok(problemService.getStatus(id, user.getId()));
+    }
+
     @PostMapping("/submit")
-    @Operation(
-            summary = "Submit a problem solution",
-            description = "Submit a solution to a problem",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
-    public ResponseEntity<SingleResultDto<SubmissionResultResponse>> submitProblem(@Valid @RequestBody SubmitProblemRequest submitProblemRequest) {
-        UserDetailsImpl userDetails = getCurrentUser();
-        SubmissionResultResponse result = problemSubmissionService.submitProblem(submitProblemRequest, userDetails.getId());
-        SingleResultDto<SubmissionResultResponse> response = SingleResultDto.<SubmissionResultResponse>builder()
-                .data(result)
-                .build();
-        return ResponseEntity.ok(response);
+    @Operation(summary = "Submit an answer", description = "Graded against your personal input")
+    public ResponseEntity<SingleResultDto<SubmissionResultResponse>> submitProblem(
+            @AuthenticationPrincipal UserDetailsImpl user, @Valid @RequestBody SubmitProblemRequest request) {
+        return ok(submissionService.submitProblem(request, user.getId()));
     }
 
     @GetMapping("/submissions")
-    @Operation(
-            summary = "Get user submissions",
-            description = "Get all submissions by the current user",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
+    @Operation(summary = "Your submissions", description = "Newest first")
     public ResponseEntity<PageDto<ProblemSubmissionResponse>> getUserSubmissions(
+            @AuthenticationPrincipal UserDetailsImpl user,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
-
-        UserDetailsImpl userDetails = getCurrentUser();
-        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "submittedAt"));
-        Page<ProblemSubmissionResponse> submissionsPage = problemSubmissionService.getSubmissionsByUser(userDetails.getId(), pageable);
-
-        PageDto<ProblemSubmissionResponse> response = PageDto.<ProblemSubmissionResponse>builder()
-                .data(submissionsPage.getContent())
-                .totalCount(submissionsPage.getTotalElements())
-                .meta(null)
-                .build();
-
-        return ResponseEntity.ok(response);
+        Pageable pageable = PageRequests.of(page, size, Sort.by(Sort.Direction.DESC, "submittedAt", "id"));
+        return ResponseEntity.ok(PageRequests.toDto(submissionService.getSubmissionsByUser(user.getId(), pageable)));
     }
 
     @GetMapping("/submissions/{problemId}")
-    @Operation(
-            summary = "Get user submissions for a problem",
-            description = "Get the best submission by the current user for a specific problem",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
-    public ResponseEntity<SingleResultDto<ProblemSubmissionResponse>> getBestSubmissionForProblem(@PathVariable Long problemId) {
-        UserDetailsImpl userDetails = getCurrentUser();
-        ProblemSubmissionResponse submission = problemSubmissionService.getBestSubmissionByUserAndProblem(userDetails.getId(), problemId);
-        SingleResultDto<ProblemSubmissionResponse> response = SingleResultDto.<ProblemSubmissionResponse>builder()
-                .data(submission)
-                .build();
-        return ResponseEntity.ok(response);
+    @Operation(summary = "Your best submission for a problem")
+    public ResponseEntity<SingleResultDto<ProblemSubmissionResponse>> getBestSubmissionForProblem(
+            @AuthenticationPrincipal UserDetailsImpl user, @PathVariable Long problemId) {
+        return ok(submissionService.getBestSubmissionByUserAndProblem(user.getId(), problemId));
+    }
+
+    @GetMapping("/{id}/submissions")
+    @PreAuthorize("hasRole('MODERATOR') or hasRole('ADMIN')")
+    @Operation(summary = "All submissions for a problem", description = "Moderators and admins. Newest first")
+    public ResponseEntity<PageDto<ProblemSubmissionResponse>> getProblemSubmissions(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        Pageable pageable = PageRequests.of(page, size, Sort.by(Sort.Direction.DESC, "submittedAt", "id"));
+        return ResponseEntity.ok(PageRequests.toDto(submissionService.getSubmissionsByProblem(id, pageable)));
     }
 
     @GetMapping("/stats/solved")
-    @Operation(
-            summary = "Get solved problems count",
-            description = "Get the number of problems solved by the current user",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
-    public ResponseEntity<SingleResultDto<Long>> getSolvedProblemsCount() {
-        UserDetailsImpl userDetails = getCurrentUser();
-        Long count = problemSubmissionService.countSolvedProblemsByUser(userDetails.getId());
-        SingleResultDto<Long> response = SingleResultDto.<Long>builder()
-                .data(count)
-                .build();
-        return ResponseEntity.ok(response);
+    @Operation(summary = "How many problems you solved")
+    public ResponseEntity<SingleResultDto<Long>> getSolvedProblemsCount(@AuthenticationPrincipal UserDetailsImpl user) {
+        return ok(submissionService.countSolvedProblemsByUser(user.getId()));
     }
 
     @GetMapping("/stats/score")
-    @Operation(
-            summary = "Get total score",
-            description = "Get the total score of the current user",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
-    public ResponseEntity<SingleResultDto<Integer>> getTotalScore() {
-        UserDetailsImpl userDetails = getCurrentUser();
-        Integer score = problemSubmissionService.getTotalScoreByUser(userDetails.getId());
-        SingleResultDto<Integer> response = SingleResultDto.<Integer>builder()
-                .data(score)
-                .build();
-        return ResponseEntity.ok(response);
+    @Operation(summary = "Your total score")
+    public ResponseEntity<SingleResultDto<Integer>> getTotalScore(@AuthenticationPrincipal UserDetailsImpl user) {
+        return ok(submissionService.getTotalScoreByUser(user.getId()));
     }
 
-    @GetMapping("/{id}/generate-input")
-    @Operation(
-            summary = "Generate problem input",
-            description = "Generate input for a problem",
-            security = @SecurityRequirement(name = "bearerAuth")
-    )
-    public ResponseEntity<SingleResultDto<String>> generateProblemInput(@PathVariable Long id) {
-        String input = problemService.generateProblemInput(id);
-        SingleResultDto<String> response = SingleResultDto.<String>builder()
-                .data(input)
-                .build();
-        return ResponseEntity.ok(response);
-    }
-
-    private UserDetailsImpl getCurrentUser() {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        return (UserDetailsImpl) authentication.getPrincipal();
+    private static <T> ResponseEntity<SingleResultDto<T>> ok(T data) {
+        return ResponseEntity.ok(new SingleResultDto<>(data));
     }
 }

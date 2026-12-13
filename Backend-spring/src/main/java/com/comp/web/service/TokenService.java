@@ -1,61 +1,28 @@
 package com.comp.web.service;
 
-import com.comp.web.exception.TokenRefreshException;
 import com.comp.web.model.entity.Token;
 import com.comp.web.model.entity.User;
 
 import java.util.Optional;
 
 public interface TokenService {
-    
-    /**
-     * Find a token by access token string
-     * 
-     * @param accessToken the access token string
-     * @return an Optional containing the token if found
-     */
+
     Optional<Token> findByAccessToken(String accessToken);
-    
-    /**
-     * Find a token by refresh token string
-     * 
-     * @param refreshToken the refresh token string
-     * @return an Optional containing the token if found
-     */
-    Optional<Token> findByRefreshToken(String refreshToken);
-    
-    /**
-     * Create a new token for a user
-     * 
-     * @param userId the user ID
-     * @param accessToken the access token string
-     * @param refreshToken the refresh token string
-     * @return the created token
-     */
+
+    /** Stores a new access/refresh token pair for the user. */
     Token createToken(Long userId, String accessToken, String refreshToken);
-    
+
     /**
-     * Verify if a token is valid, not expired, and not invoked
-     * 
-     * @param token the token to verify
-     * @return the verified token
-     * @throws TokenRefreshException if the token is expired, invoked, or invalid
+     * Consumes a refresh token: it must exist, be unused and unexpired, and is marked used.
+     * Presenting an already-used token is treated as theft, and every session of its user is revoked.
+     *
+     * @return the consumed token, with its user loaded
      */
-    Token verifyRefreshTokenExpirationAndInvocation(Token token) throws TokenRefreshException;
-    
-    /**
-     * Mark a token as invoked (used for refresh)
-     * 
-     * @param token the token to mark as invoked
-     * @return the updated token
-     */
-    Token markAsInvoked(Token token);
-    
-    /**
-     * Delete all tokens for a user
-     * 
-     * @param user the user whose tokens should be deleted
-     * @return the number of tokens deleted
-     */
+    Token consumeRefreshToken(String refreshToken);
+
+    /** Revokes every session of the user. */
     int deleteByUser(User user);
+
+    /** Whether the access token is known, unused and unexpired. */
+    boolean isAccessTokenActive(String accessToken);
 }

@@ -1,13 +1,16 @@
 package com.comp.web.service.impl;
 
+import com.comp.web.exception.ResourceNotFoundException;
 import com.comp.web.exception.TokenRefreshException;
 import com.comp.web.model.entity.Token;
 import com.comp.web.model.entity.User;
 import com.comp.web.repository.TokenRepository;
 import com.comp.web.repository.UserRepository;
 import com.comp.web.service.TokenService;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,72 +20,59 @@ import java.util.Optional;
 @Service
 public class TokenServiceImpl implements TokenService {
 
-    @Value("${app.jwt.expiration}")
-    private Long accessTokenDurationMs;
+    private static final Logger log = LoggerFactory.getLogger(TokenServiceImpl.class);
 
-    @Value("${app.jwt.refresh-expiration}")
-    private Long refreshTokenDurationMs;
+    private final TokenRepository tokenRepository;
+    private final UserRepository userRepository;
+    private final long accessTokenDurationMs;
+    private final long refreshTokenDurationMs;
 
-    @Autowired
-    private TokenRepository tokenRepository;
-
-    @Autowired
-    private UserRepository userRepository;
+    public TokenServiceImpl(TokenRepository tokenRepository,
+                            UserRepository userRepository,
+                            @Value("${app.jwt.expiration}") long accessTokenDurationMs,
+                            @Value("${app.jwt.refresh-expiration}") long refreshTokenDurationMs) {
+        this.tokenRepository = tokenRepository;
+        this.userRepository = userRepository;
+        this.accessTokenDurationMs = accessTokenDurationMs;
+        this.refreshTokenDurationMs = refreshTokenDurationMs;
+    }
 
     @Override
+    @Transactional(readOnly = true)
     public Optional<Token> findByAccessToken(String accessToken) {
         return tokenRepository.findByAccessToken(accessToken);
     }
 
     @Override
-    public Optional<Token> findByRefreshToken(String refreshToken) {
-        return tokenRepository.findByRefreshToken(refreshToken);
-    }
-
-    @Override
     @Transactional
     public Token createToken(Long userId, String accessToken, String refreshToken) {
-        // First, check if there's an existing token with the same access token and mark it as invoked
-        tokenRepository.findByAccessToken(accessToken).ifPresent(existingToken -> {
-            existingToken.setInvoked(true);
-            tokenRepository.save(existingToken);
-        });
-
-        // Then create a new token
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
+        Instant now = Instant.now();
         Token token = new Token();
-
-        token.setUser(userRepository.findById(userId).orElseThrow(
-                () -> new RuntimeException("User not found with id: " + userId)));
+        token.setUser(user);
         token.setAccessToken(accessToken);
         token.setRefreshToken(refreshToken);
-        token.setAccessTokenExpiryDate(Instant.now().plusMillis(accessTokenDurationMs));
-        token.setRefreshTokenExpiryDate(Instant.now().plusMillis(refreshTokenDurationMs));
+        token.setAccessTokenExpiryDate(now.plusMillis(accessTokenDurationMs));
+        token.setRefreshTokenExpiryDate(now.plusMillis(refreshTokenDurationMs));
         token.setInvoked(false);
-
         return tokenRepository.save(token);
     }
 
     @Override
-    public Token verifyRefreshTokenExpirationAndInvocation(Token token) {
-        // Check if the token has been invoked
+    @Transactional(noRollbackFor = TokenRefreshException.class)
+    public Token consumeRefreshToken(String refreshToken) {
+        Token token = tokenRepository.findByRefreshTokenForUpdate(refreshToken)
+                .orElseThrow(() -> new TokenRefreshException("Refresh token is not valid. Please sign in again"));
         if (token.isInvoked()) {
-            throw new TokenRefreshException(token.getRefreshToken(),
-                    "Refresh token was already used. Please make a new signin request");
+            int revoked = tokenRepository.deleteByUser(token.getUser());
+            log.warn("Refresh token reuse for user {}: revoked {} sessions", token.getUser().getId(), revoked);
+            throw new TokenRefreshException("Refresh token was already used. Please sign in again");
         }
-
-        // Check if the refresh token has expired
-        if (token.getRefreshTokenExpiryDate().compareTo(Instant.now()) < 0) {
+        if (token.getRefreshTokenExpiryDate().isBefore(Instant.now())) {
             tokenRepository.delete(token);
-            throw new TokenRefreshException(token.getRefreshToken(),
-                    "Refresh token was expired. Please make a new signin request");
+            throw new TokenRefreshException("Refresh token has expired. Please sign in again");
         }
-
-        return token;
-    }
-
-    @Override
-    @Transactional
-    public Token markAsInvoked(Token token) {
         token.setInvoked(true);
         return tokenRepository.save(token);
     }
@@ -91,5 +81,23 @@ public class TokenServiceImpl implements TokenService {
     @Transactional
     public int deleteByUser(User user) {
         return tokenRepository.deleteByUser(user);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isAccessTokenActive(String accessToken) {
+        return tokenRepository.findByAccessToken(accessToken)
+                .map(t -> !t.isInvoked() && t.getAccessTokenExpiryDate().isAfter(Instant.now()))
+                .orElse(false);
+    }
+
+    /** Removes sessions whose refresh token can no longer be used. */
+    @Scheduled(cron = "${app.tokens.cleanup-cron:0 17 * * * *}")
+    @Transactional
+    public void purgeExpiredTokens() {
+        int removed = tokenRepository.deleteExpired(Instant.now());
+        if (removed > 0) {
+            log.info("Purged {} expired sessions", removed);
+        }
     }
 }

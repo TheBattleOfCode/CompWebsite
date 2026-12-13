@@ -18,6 +18,9 @@ public class UserRankingResponse implements Pageable {
     private String displayName;
     @JsonProperty("profile_image_url")
     private String profileImageUrl;
+    /** Position in the list this row came from (global, country or establishment). */
+    private Integer rank;
+
     @JsonProperty("global_rank")
     private Integer globalRank;
     @JsonProperty("country_rank")
